@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Pipe Shift - Free HTML5 Game</title>
+  <meta name="description" content="Play Pipe Shift - Tap to rotate your pipe joint and pass the pressure bolt before the gauge bursts. Steampunk reflex game.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0d0a08">
+  <meta property="og:title" content="Pipe Shift - Free HTML5 Game">
+  <meta property="og:description" content="Tap to rotate your pipe joint and pass the pressure bolt before the gauge bursts!">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://balinti.github.io/pipe-shift/">
+  <meta property="og:image" content="https://balinti.github.io/pipe-shift/preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Pipe Shift - Free HTML5 Game">
+  <meta name="twitter:description" content="Tap to rotate your pipe joint and pass the pressure bolt before the gauge bursts!">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #060404;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      font-family: 'Courier New', monospace;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #game-wrap {
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      width: 100%; max-width: 420px;
+      height: 100vh; max-height: 750px;
+      position: relative;
+    }
+    canvas {
+      display: block;
+      width: 100%; height: 100%;
+      cursor: pointer;
+    }
+    #ad-banner {
+      width: 100%; max-width: 420px;
+      text-align: center;
+      margin-top: 4px;
+      min-height: 50px;
+    }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="c"></canvas>
+</div>
+<div id="ad-banner">
+  <ins class="adsbygoogle"
+     style="display:block;width:100%;max-width:420px;height:50px"
+     data-ad-client="ca-pub-4099346100621490"
+     data-ad-slot="auto"
+     data-ad-format="horizontal"
+     data-full-width-responsive="true"></ins>
+  <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+</div>
+<script>
+// ─── CANVAS SETUP ────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, DPR;
+
+function resize() {
+  const wrap = document.getElementById('game-wrap');
+  const rect = wrap.getBoundingClientRect();
+  W = rect.width; H = rect.height;
+  DPR = window.devicePixelRatio || 1;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.scale(DPR, DPR);
+}
+window.addEventListener('resize', () => { resize(); });
+resize();
+
+// ─── AUDIO ───────────────────────────────────────────────────────────────────
+let audioCtx = null;
+function getAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+function playPass(combo) {
+  try {
+    const ac = getAudio();
+    const o = ac.createOscillator(); const g = ac.createGain();
+    o.connect(g); g.connect(ac.destination);
+    o.frequency.value = 220 + combo * 60;
+    o.type = 'sine';
+    g.gain.setValueAtTime(0.18, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.12);
+    o.start(ac.currentTime); o.stop(ac.currentTime + 0.12);
+  } catch(e) {}
+}
+function playBurst() {
+  try {
+    const ac = getAudio();
+    const buf = ac.createBuffer(1, ac.sampleRate * 0.3, ac.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 2);
+    const src = ac.createBufferSource(); src.buffer = buf;
+    const g = ac.createGain(); g.gain.value = 0.4;
+    const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 120;
+    src.connect(f); f.connect(g); g.connect(ac.destination);
+    src.start();
+  } catch(e) {}
+}
+let warnInterval = null;
+function startWarn() {
+  if (warnInterval) return;
+  warnInterval = setInterval(() => {
+    try {
+      const ac = getAudio();
+      const o = ac.createOscillator(); const g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      o.frequency.value = 440; o.type = 'square';
+      g.gain.setValueAtTime(0.06, ac.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.08);
+      o.start(ac.currentTime); o.stop(ac.currentTime + 0.08);
+    } catch(e) {}
+  }, 100);
+}
+function stopWarn() {
+  if (warnInterval) { clearInterval(warnInterval); warnInterval = null; }
+}
+
+// ─── STATE ───────────────────────────────────────────────────────────────────
+// Joint types: 0=straight(N-S), 1=straight(E-W), 2=L-bend(N-E), 3=L-bend(E-S),
+//              4=L-bend(S-W), 5=L-bend(W-N), 6=T(N-E-S), 7=T(E-S-W),
+//              8=T(S-W-N), 9=T(W-N-E)
+// Rotation of joint: 0,1,2,3 (x90 deg CW)
+// Entry direction: 0=N,1=E,2=S,3=W
+
+const DIRS = ['N','E','S','W'];
+
+// Joint open stubs per config index (0-9)
+// We'll represent joints by their open set: which dirs are connected
+// 3 joint shapes × 4 rotations = 12 states
+// shape 0: straight -> open N,S (rot 0) or E,W (rot 1) repeating
+// shape 1: L-bend   -> open N,E (rot 0) | E,S (rot 1) | S,W (rot 2) | W,N (rot 3)
+// shape 2: T-junct  -> open N,E,S (rot 0) | E,S,W (rot 1) | S,W,N (rot 2) | W,N,E (rot 3)
+
+function getOpenDirs(shape, rot) {
+  if (shape === 0) { // straight
+    if (rot % 2 === 0) return [0, 2]; // N, S
+    return [1, 3]; // E, W
+  }
+  if (shape === 1) { // L-bend
+    const bends = [[0,1],[1,2],[2,3],[3,0]];
+    return bends[rot % 4];
+  }
+  if (shape === 2) { // T-junction
+    const ts = [[0,1,2],[1,2,3],[2,3,0],[3,0,1]];
+    return ts[rot % 4];
+  }
+  return [0,2];
+}
+
+function opposite(dir) { return (dir + 2) % 4; }
+
+// Game state
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0;
+let bestScore = parseInt(localStorage.getItem('pipeshift_best') || '0');
+let todayKey = new Date().toISOString().slice(0,10);
+let todayBest = parseInt(localStorage.getItem('pipeshift_today_' + todayKey) || '0');
+let combo = 0;
+let consecutivePerfect = 0;
+let multiplier = 1;
+
+let jointShape = 0; // 0=straight, 1=L, 2=T
+let jointRot = 0;
+let targetRot = 0; // animated rotation
+
+// Bolt
+let bolt = null;
+// bolt: { dir:0-3, t:0-1 progress, speed, active }
+let boltPhase = 'idle'; // 'idle' | 'incoming' | 'result' | 'spawn_delay'
+let boltResult = ''; // 'pass' | 'burst'
+let resultTimer = 0;
+let spawnTimer = 0;
+let gaugeWarned = false;
+
+// Dual bolt (score >= 51)
+let bolt2 = null;
+let dualMode = false;
+
+// Particles
+let particles = [];
+// Rotation animation
+let rotAnim = { active: false, from: 0, to: 0, t: 0, dur: 120 };
+
+// Effects
+let shakeT = 0, shakeMag = 0;
+let flashT = 0, flashColor = '';
+let crackT = 0;
+let ringEffects = []; // { x, y, r, maxR, t, color }
+let milestoneT = 0, milestoneText = '';
+let glowPulse = 0;
+let multiplierPopT = 0, multiplierPopVal = 0;
+
+// Score milestones
+const MILESTONES = [10, 25, 50, 75];
+let shownMilestones = new Set();
+
+function getDifficulty() {
+  if (score < 6)  return { shape: 0, speed: 0.0012, gaugeRate: 0.0008 };
+  if (score < 16) return { shape: 1, speed: 0.0016, gaugeRate: 0.0011 };
+  if (score < 31) return { shape: 1, speed: 0.0020, gaugeRate: 0.0014 };
+  if (score < 51) return { shape: 2, speed: 0.0024, gaugeRate: 0.0018 };
+  if (score < 76) return { shape: 2, speed: 0.0026, gaugeRate: 0.0022, dual: true };
+  return              { shape: 2, speed: 0.0028, gaugeRate: 0.0035, dual: true };
+}
+
+let gauge = 0; // 0-1
+
+function resetGame() {
+  score = 0; combo = 0; consecutivePerfect = 0; multiplier = 1;
+  gauge = 0; gaugeWarned = false;
+  particles = []; ringEffects = [];
+  shakeT = 0; flashT = 0; crackT = 0;
+  milestoneT = 0; multiplierPopT = 0;
+  shownMilestones = new Set();
+  boltPhase = 'idle';
+  bolt = null; bolt2 = null; dualMode = false;
+  const diff = getDifficulty();
+  jointShape = diff.shape || 0;
+  jointRot = Math.floor(Math.random() * 4);
+  targetRot = jointRot;
+  rotAnim = { active: false, from: jointRot, to: jointRot, t: 0, dur: 100 };
+  spawnTimer = 60;
+}
+
+function spawnBolt(forceDir) {
+  const diff = getDifficulty();
+  // Pick random entry direction
+  let dir = forceDir !== undefined ? forceDir : Math.floor(Math.random() * 4);
+  return { dir, t: 0, speed: diff.speed, gauge: 0 };
+}
+
+function updateMultiplier() {
+  multiplier = consecutivePerfect >= 5 ? 4 : consecutivePerfect >= 3 ? 3 : consecutivePerfect >= 1 ? 2 : 1;
+}
+
+// ─── PARTICLES ───────────────────────────────────────────────────────────────
+function spawnSteam(x, y, dirAngle, count, combo) {
+  const spread = 0.5;
+  for (let i = 0; i < count; i++) {
+    const angle = dirAngle + (Math.random() - 0.5) * spread;
+    const speed = 1.5 + Math.random() * 2.5;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1, decay: 0.018 + Math.random() * 0.012,
+      size: 3 + Math.random() * 4,
+      color: `hsl(0,0%,${70 + Math.random() * 25}%)`
+    });
+  }
+}
+
+function spawnBurstParticles(x, y) {
+  for (let i = 0; i < 60; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 5;
+    const isShard = i < 6;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1, decay: 0.012 + Math.random() * 0.015,
+      size: isShard ? 6 + Math.random() * 5 : 3 + Math.random() * 4,
+      color: isShard ? '#b5622a' : `hsl(${15 + Math.random() * 20},90%,${50 + Math.random() * 20}%)`,
+      shard: isShard, angle: angle, spin: (Math.random() - 0.5) * 0.2
+    });
+  }
+}
+
+function spawnRotTrail(cx, cy, jointSize) {
+  // arc-ghost particles around joint during rotation
+  for (let i = 0; i < 12; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const r = jointSize * 0.6 + Math.random() * jointSize * 0.25;
+    particles.push({
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+      vx: 0, vy: 0,
+      life: 1, decay: 0.06,
+      size: 2 + Math.random() * 3,
+      color: '#2ab5a0'
+    });
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.04;
+    p.life -= p.decay;
+    if (p.shard) { p.angle += p.spin; }
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.life);
+    if (p.shard) {
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size/2, -p.size/2, p.size, p.size);
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+function addRing(x, y, color) {
+  ringEffects.push({ x, y, r: 0, maxR: 80, t: 1, color });
+}
+
+function updateRings() {
+  for (let i = ringEffects.length - 1; i >= 0; i--) {
+    const r = ringEffects[i];
+    r.t -= 0.025; r.r = (1 - r.t) * r.maxR;
+    if (r.t <= 0) ringEffects.splice(i, 1);
+  }
+}
+
+function drawRings() {
+  ringEffects.forEach(r => {
+    ctx.save();
+    ctx.globalAlpha = r.t * 0.8;
+    ctx.strokeStyle = r.color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+// ─── JOINT DRAWING ───────────────────────────────────────────────────────────
+// dir angles: 0=N=up, 1=E=right, 2=S=down, 3=W=left
+const DIR_ANGLES = [-Math.PI/2, 0, Math.PI/2, Math.PI];
+
+function getJointCenter() { return { x: W/2, y: H/2 }; }
+
+function drawJoint(cx, cy, size, shape, rot, combo, crackAmt) {
+  const open = getOpenDirs(shape, rot);
+  const isGlowing = combo >= 3;
+  const jointColor = isGlowing ? `hsl(35,85%,${48 + Math.sin(glowPulse) * 8}%)` : '#b5622a';
+  const stubColor = '#2ab5a0';
+  const closedColor = '#4a2010';
+  const pipeW = size * 0.32;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Draw pipes from center to each direction
+  for (let d = 0; d < 4; d++) {
+    const ang = DIR_ANGLES[d];
+    const isOpen = open.includes(d);
+    ctx.save();
+    ctx.rotate(ang);
+    // pipe body
+    ctx.fillStyle = isOpen ? jointColor : closedColor;
+    ctx.fillRect(-pipeW/2, -size * 0.18, pipeW, size * 0.68);
+    // stub cap
+    ctx.fillStyle = isOpen ? stubColor : '#2a1008';
+    ctx.fillRect(-pipeW/2 - 3, -size * 0.5, pipeW + 6, size * 0.12);
+    // bolt detail on stub
+    if (isOpen) {
+      ctx.fillStyle = '#1a8a7a';
+      ctx.fillRect(-pipeW/2 - 3, -size * 0.5, 5, size * 0.12);
+      ctx.fillRect(pipeW/2 - 2, -size * 0.5, 5, size * 0.12);
+    }
+    ctx.restore();
+  }
+
+  // Central hub
+  const hubR = size * 0.22;
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, hubR);
+  grad.addColorStop(0, isGlowing ? '#ffd080' : '#d4824a');
+  grad.addColorStop(1, jointColor);
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(0, 0, hubR, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = isGlowing ? '#ffa030' : '#8a4010';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Rivet dots on hub
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    ctx.fillStyle = '#7a3808';
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * hubR * 0.7, Math.sin(a) * hubR * 0.7, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Crack overlay on burst
+  if (crackAmt > 0) {
+    ctx.globalAlpha = Math.min(1, crackAmt);
+    ctx.strokeStyle = '#ff2020';
+    ctx.lineWidth = 2;
+    // Draw some cracks
+    const cracks = [
+      [[-5,-10],[10,5],[15,20]],
+      [[5,-12],[-8,0],[-18,15]],
+      [[-2,8],[12,-5],[20,-18]]
+    ];
+    cracks.forEach(pts => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.restore();
+}
+
+function drawGauge(cx, cy, size, gaugeVal, combo) {
+  const r = size * 0.72;
+  const startAngle = -Math.PI / 2;
+  const sweep = Math.PI * 2 * gaugeVal;
+
+  // Background arc
+  ctx.save();
+  ctx.strokeStyle = '#1a1a1a';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Gauge fill with hue shift: teal(180) -> amber(35) -> red(0)
+  const hue = gaugeVal < 0.5 ? 180 - gaugeVal * 2 * 145 : 35 - (gaugeVal - 0.5) * 2 * 35;
+  const isPulsing = combo >= 3 && gaugeVal < 0.85;
+  const alpha = isPulsing ? 0.7 + Math.sin(glowPulse * 3) * 0.3 : 1;
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = `hsl(${hue},90%,55%)`;
+  ctx.lineWidth = 8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, startAngle, startAngle + sweep);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.lineCap = 'butt';
+  ctx.restore();
+}
+
+function getBoltXY(dir, t, cx, cy, size) {
+  // t=0 at edge, t=1 at center
+  const edgeDist = Math.max(cx, cy) * 0.95;
+  const jointEdge = size * 0.5;
+  const total = edgeDist - jointEdge;
+  const dist = edgeDist - t * total;
+  const ang = DIR_ANGLES[dir] + Math.PI; // bolt travels inward from edge
+  return {
+    x: cx + Math.cos(DIR_ANGLES[dir]) * -dist + Math.cos(DIR_ANGLES[dir]) * 0,
+    y: cy + Math.sin(DIR_ANGLES[dir]) * -dist
+  };
+}
+
+function getBoltPos(dir, t, cx, cy) {
+  const edgeDist = Math.max(W, H) * 0.52;
+  const dist = edgeDist * (1 - t);
+  return {
+    x: cx + Math.cos(DIR_ANGLES[dir] + Math.PI) * dist,
+    y: cy + Math.sin(DIR_ANGLES[dir] + Math.PI) * dist
+  };
+}
+
+function drawBolt(bolt, cx, cy, combo) {
+  if (!bolt) return;
+  const pos = getBoltPos(bolt.dir, bolt.t, cx, cy);
+  const hotness = Math.min(1, combo / 4);
+  const coreColor = `hsl(${20 + hotness * 30},100%,${70 + hotness * 20}%)`;
+
+  // Trail
+  for (let i = 1; i <= 8; i++) {
+    const tt = bolt.t - i * 0.015;
+    if (tt < 0) break;
+    const tp = getBoltPos(bolt.dir, tt, cx, cy);
+    ctx.save();
+    ctx.globalAlpha = (1 - i / 8) * 0.5;
+    ctx.fillStyle = '#ff7a1a';
+    ctx.beginPath();
+    ctx.arc(tp.x, tp.y, 8 - i * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Glow
+  ctx.save();
+  const grd = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, 24);
+  grd.addColorStop(0, '#ff7a1a');
+  grd.addColorStop(1, 'rgba(255,80,0,0)');
+  ctx.fillStyle = grd;
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, 24, 0, Math.PI * 2); ctx.fill();
+
+  // Core
+  ctx.fillStyle = coreColor;
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+// ─── ENTRY/EXIT INDICATORS ───────────────────────────────────────────────────
+function drawEntryIndicators(cx, cy, size, bolt, shape, rot) {
+  if (!bolt) return;
+  const open = getOpenDirs(shape, rot);
+  // Glow on the entry stub the bolt is heading into
+  const entryDir = opposite(bolt.dir); // bolt comes from dir, enters opposite
+  // Actually: bolt travels inward from dir direction, so it enters at dir stub
+  const entryStub = bolt.dir;
+
+  // Highlight entry stub
+  const ang = DIR_ANGLES[entryStub];
+  const sx = cx + Math.cos(ang) * size * 0.5;
+  const sy = cy + Math.sin(ang) * size * 0.5;
+  const isOpen = open.includes(entryStub);
+  ctx.save();
+  ctx.globalAlpha = 0.6 + Math.sin(Date.now() * 0.01) * 0.3;
+  ctx.strokeStyle = isOpen ? '#00ffcc' : '#ff2020';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(sx, sy, 8, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
+// ─── SCORE / HUD ─────────────────────────────────────────────────────────────
+function drawHUD() {
+  // Score
+  ctx.save();
+  ctx.fillStyle = '#d4d4d4';
+  ctx.font = `bold ${Math.round(W * 0.1)}px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(score, W / 2, H * 0.12);
+
+  // Combo / multiplier
+  if (multiplier > 1) {
+    ctx.font = `bold ${Math.round(W * 0.055)}px 'Courier New', monospace`;
+    ctx.fillStyle = `hsl(35,90%,60%)`;
+    ctx.fillText('×' + multiplier, W / 2, H * 0.12 + W * 0.055 + 4);
+  }
+
+  // Best / Today
+  ctx.font = `${Math.round(W * 0.038)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#666';
+  ctx.textAlign = 'left';
+  ctx.fillText('BEST ' + bestScore, W * 0.04, H * 0.06);
+  ctx.textAlign = 'right';
+  ctx.fillText('TODAY ' + todayBest, W * 0.96, H * 0.06);
+
+  ctx.restore();
+}
+
+// Multiplier pop
+function drawMultiplierPop(cx, cy) {
+  if (multiplierPopT <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = multiplierPopT;
+  ctx.font = `bold ${Math.round(W * 0.14 * (1.5 - multiplierPopT * 0.5))}px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = `hsl(35,90%,60%)`;
+  ctx.fillText('×' + multiplierPopVal, cx, cy + 60);
+  ctx.restore();
+}
+
+// ─── SCREENS ─────────────────────────────────────────────────────────────────
+function drawStartScreen() {
+  ctx.save();
+
+  // Background
+  const bg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W,H)*0.75);
+  bg.addColorStop(0, '#1a100a');
+  bg.addColorStop(1, '#0d0a08');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#b5622a';
+  ctx.font = `bold ${Math.round(W * 0.13)}px 'Courier New', monospace`;
+  ctx.shadowColor = '#ff7a1a';
+  ctx.shadowBlur = 20;
+  ctx.fillText('PIPE', W/2, H * 0.32);
+  ctx.fillText('SHIFT', W/2, H * 0.32 + W * 0.14);
+  ctx.shadowBlur = 0;
+
+  // Subtitle
+  ctx.fillStyle = '#2ab5a0';
+  ctx.font = `${Math.round(W * 0.045)}px 'Courier New', monospace`;
+  ctx.fillText('PRESSURE PASS', W/2, H * 0.32 + W * 0.22);
+
+  // Instructions
+  ctx.fillStyle = '#888';
+  ctx.font = `${Math.round(W * 0.038)}px 'Courier New', monospace`;
+  ctx.fillText('Rotate the joint.', W/2, H * 0.58);
+  ctx.fillText('Pass the bolt.', W/2, H * 0.58 + W * 0.05);
+  ctx.fillText("Don't burst.", W/2, H * 0.58 + W * 0.1);
+
+  // Tap prompt
+  const pulse = 0.6 + Math.sin(Date.now() * 0.004) * 0.4;
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#d4d4d4';
+  ctx.font = `bold ${Math.round(W * 0.055)}px 'Courier New', monospace`;
+  ctx.fillText('TAP TO START', W/2, H * 0.78);
+  ctx.globalAlpha = 1;
+
+  if (bestScore > 0) {
+    ctx.fillStyle = '#555';
+    ctx.font = `${Math.round(W * 0.036)}px 'Courier New', monospace`;
+    ctx.fillText('BEST: ' + bestScore, W/2, H * 0.86);
+  }
+
+  ctx.restore();
+}
+
+function drawGameOverScreen() {
+  ctx.save();
+
+  // Dimmed overlay
+  ctx.fillStyle = 'rgba(13,10,8,0.82)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.textAlign = 'center';
+
+  // Title
+  ctx.fillStyle = '#ff3020';
+  ctx.font = `bold ${Math.round(W * 0.1)}px 'Courier New', monospace`;
+  ctx.shadowColor = '#ff2010';
+  ctx.shadowBlur = 15;
+  ctx.fillText('BURST!', W/2, H * 0.3);
+  ctx.shadowBlur = 0;
+
+  // Score
+  ctx.fillStyle = '#d4d4d4';
+  ctx.font = `bold ${Math.round(W * 0.18)}px 'Courier New', monospace`;
+  ctx.fillText(score, W/2, H * 0.48);
+
+  ctx.font = `${Math.round(W * 0.04)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#888';
+  ctx.fillText('SCORE', W/2, H * 0.54);
+
+  // Bests
+  ctx.fillStyle = '#2ab5a0';
+  ctx.font = `${Math.round(W * 0.042)}px 'Courier New', monospace`;
+  ctx.fillText('BEST  ' + bestScore, W/2, H * 0.62);
+  ctx.fillStyle = '#666';
+  ctx.font = `${Math.round(W * 0.037)}px 'Courier New', monospace`;
+  ctx.fillText('TODAY ' + todayBest, W/2, H * 0.62 + W * 0.055);
+
+  // Tap prompt
+  const pulse = 0.6 + Math.sin(Date.now() * 0.004) * 0.4;
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#d4d4d4';
+  ctx.font = `bold ${Math.round(W * 0.055)}px 'Courier New', monospace`;
+  ctx.fillText('TAP TO RETRY', W/2, H * 0.8);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+// ─── MAIN LOOP ───────────────────────────────────────────────────────────────
+let lastTime = 0;
+function loop(ts) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(ts - lastTime, 50);
+  lastTime = ts;
+
+  glowPulse += 0.05;
+
+  // Screen shake
+  let sx = 0, sy = 0;
+  if (shakeT > 0) {
+    shakeT -= dt;
+    sx = (Math.random() - 0.5) * shakeMag;
+    sy = (Math.random() - 0.5) * shakeMag;
+  }
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Background
+  const bg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W,H)*0.75);
+  bg.addColorStop(0, '#1a100a');
+  bg.addColorStop(1, '#0d0a08');
+  ctx.fillStyle = bg;
+  ctx.fillRect(-10, -10, W+20, H+20);
+
+  if (state === 'start') {
+    drawStartScreen();
+    ctx.restore();
+    return;
+  }
+
+  // Playing / gameover share the same background with joint visible
+  const { x: cx, y: cy } = getJointCenter();
+  const jointSize = Math.min(W, H) * 0.22;
+
+  // Update rotation animation
+  if (rotAnim.active) {
+    rotAnim.t += dt;
+    if (rotAnim.t >= rotAnim.dur) {
+      rotAnim.active = false;
+      jointRot = ((targetRot % 4) + 4) % 4;
+    }
+  } else {
+    jointRot = ((targetRot % 4) + 4) % 4;
+  }
+
+  // Interpolated draw rotation
+  let drawRot = jointRot;
+  if (rotAnim.active) {
+    const progress = Math.min(1, rotAnim.t / rotAnim.dur);
+    const ease = 1 - Math.pow(1 - progress, 3);
+    const fromAngle = rotAnim.from * Math.PI / 2;
+    const toAngle = rotAnim.to * Math.PI / 2;
+    // Draw with continuous rotation
+    drawRot = fromAngle + (toAngle - fromAngle) * ease;
+    // Pass as raw angle, flag for joint draw
+  }
+
+  if (state === 'playing') {
+    // Update difficulty-based joint shape
+    const diff = getDifficulty();
+    if (diff.shape !== undefined && diff.shape !== jointShape) {
+      jointShape = diff.shape;
+    }
+    dualMode = diff.dual || false;
+
+    // Bolt state machine
+    if (boltPhase === 'idle') {
+      spawnTimer -= dt;
+      if (spawnTimer <= 0) {
+        bolt = spawnBolt();
+        boltPhase = 'incoming';
+        gauge = 0; gaugeWarned = false;
+        // Dual bolt
+        if (dualMode) {
+          let dir2 = (bolt.dir + 1) % 4; // perpendicular
+          bolt2 = { ...spawnBolt(dir2), t: 0, delay: 800 };
+        }
+      }
+    }
+
+    if (boltPhase === 'incoming') {
+      const diff2 = getDifficulty();
+      bolt.t += diff2.speed * dt;
+      gauge += diff2.gaugeRate * dt;
+
+      if (gauge >= 0.85 && !gaugeWarned) { gaugeWarned = true; startWarn(); }
+      if (gauge < 0.85 && gaugeWarned) { stopWarn(); gaugeWarned = false; }
+
+      // Dual bolt update
+      if (bolt2) {
+        if (bolt2.delay > 0) {
+          bolt2.delay -= dt;
+        } else {
+          bolt2.t += diff2.speed * dt;
+        }
+      }
+
+      // Check gauge overflow
+      if (gauge >= 1) {
+        stopWarn();
+        triggerBurst(cx, cy);
+        return;
+      }
+
+      // Check bolt arrival (t >= 1)
+      if (bolt.t >= 1) {
+        stopWarn();
+        const open = getOpenDirs(jointShape, jointRot);
+        // Bolt enters from bolt.dir — check if that stub is open
+        if (open.includes(bolt.dir)) {
+          // Find exit: for straight: opposite; for L-bend/T: other open stubs
+          // Pass!
+          triggerPass(cx, cy);
+        } else {
+          triggerBurst(cx, cy);
+        }
+      }
+    }
+
+    if (boltPhase === 'result') {
+      resultTimer -= dt;
+      if (resultTimer <= 0) {
+        if (boltResult === 'pass') {
+          bolt = null; bolt2 = null;
+          boltPhase = 'idle';
+          const diff2 = getDifficulty();
+          spawnTimer = 400 + Math.random() * 200;
+          // Update joint shape for next round
+          jointShape = diff2.shape || 0;
+          // Randomize joint orientation slightly
+          if (Math.random() < 0.4) doRotate();
+        }
+      }
+    }
+  }
+
+  // ─── DRAW ───
+  // Gauge
+  if (state === 'playing' && boltPhase === 'incoming') {
+    drawGauge(cx, cy, jointSize, gauge, combo);
+  }
+
+  // Joint (with rotation)
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (rotAnim.active) {
+    const progress = Math.min(1, rotAnim.t / rotAnim.dur);
+    const ease = 1 - Math.pow(1 - progress, 3);
+    const fromAngle = rotAnim.from * (Math.PI / 2);
+    const toAngle = rotAnim.to * (Math.PI / 2);
+    ctx.rotate(fromAngle + (toAngle - fromAngle) * ease);
+  } else {
+    ctx.rotate(jointRot * Math.PI / 2);
+  }
+  ctx.translate(-cx, -cy);
+  drawJoint(cx, cy, jointSize, jointShape, 0 /* already rotated */, combo, crackT > 0 ? 1 - crackT/1 : 0);
+  ctx.restore();
+
+  // Entry indicators
+  if (state === 'playing' && boltPhase === 'incoming' && bolt) {
+    drawEntryIndicators(cx, cy, jointSize, bolt, jointShape, jointRot);
+  }
+
+  // Bolts
+  if (state === 'playing') {
+    drawBolt(bolt, cx, cy, combo);
+    if (bolt2 && bolt2.delay <= 0) drawBolt(bolt2, cx, cy, combo);
+  }
+
+  // Rings, particles
+  updateRings(); drawRings();
+  updateParticles(); drawParticles();
+
+  // HUD
+  if (state === 'playing') {
+    drawHUD();
+    drawMultiplierPop(cx, cy);
+  }
+
+  // Crack effect
+  if (crackT > 0) crackT -= dt / 1000;
+
+  // Flash
+  if (flashT > 0) {
+    ctx.save();
+    ctx.globalAlpha = flashT;
+    ctx.fillStyle = flashColor;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    flashT -= dt / 400;
+  }
+
+  // Red vignette on gameover
+  if (state === 'gameover') {
+    const vr = ctx.createRadialGradient(W/2, H/2, H*0.2, W/2, H/2, H*0.7);
+    vr.addColorStop(0, 'rgba(0,0,0,0)');
+    vr.addColorStop(1, 'rgba(180,10,0,0.35)');
+    ctx.fillStyle = vr;
+    ctx.fillRect(0, 0, W, H);
+    drawGameOverScreen();
+  }
+
+  // Milestone text
+  if (milestoneT > 0) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, milestoneT * 2);
+    ctx.textAlign = 'center';
+    ctx.font = `bold ${Math.round(W * 0.09)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#ffd060';
+    ctx.shadowColor = '#ff8800';
+    ctx.shadowBlur = 20;
+    ctx.fillText(milestoneText, W/2, H * 0.22);
+    ctx.shadowBlur = 0;
+    ctx.restore();
+    milestoneT -= dt / 2000;
+  }
+
+  // Multiplier pop timer
+  if (multiplierPopT > 0) multiplierPopT -= dt / 700;
+
+  ctx.restore();
+}
+
+// ─── GAME EVENTS ─────────────────────────────────────────────────────────────
+function triggerPass(cx, cy) {
+  const open = getOpenDirs(jointShape, jointRot);
+  // Find exit direction (open stub that's NOT the entry)
+  const exits = open.filter(d => d !== bolt.dir);
+  const exitDir = exits.length > 0 ? exits[0] : opposite(bolt.dir);
+  const exitAng = DIR_ANGLES[exitDir];
+
+  // Steam burst from exit
+  const steamX = cx + Math.cos(exitAng) * 70;
+  const steamY = cy + Math.sin(exitAng) * 70;
+  const steamCount = 20 + combo * 5;
+  spawnSteam(steamX, steamY, exitAng, Math.min(steamCount, 50), combo);
+
+  // Ring
+  const isNearMiss = gauge > 0.8;
+  addRing(cx, cy, isNearMiss ? '#ff8800' : '#00cc88');
+  if (isNearMiss) addRing(cx, cy, '#ff4400');
+
+  score++;
+  consecutivePerfect++;
+  const oldMult = multiplier;
+  updateMultiplier();
+  if (multiplier > oldMult) {
+    multiplierPopT = 1; multiplierPopVal = multiplier;
+  }
+
+  // Milestones
+  for (const m of MILESTONES) {
+    if (score === m && !shownMilestones.has(m)) {
+      shownMilestones.add(m);
+      milestoneT = 1;
+      milestoneText = m === 10 ? 'PRECISION!' : m === 25 ? 'PRESSURE MASTER' : m === 50 ? 'IRON PIPE!' : 'LEGENDARY!';
+    }
+  }
+
+  if (score > bestScore) {
+    bestScore = score;
+    localStorage.setItem('pipeshift_best', bestScore);
+  }
+  if (score > todayBest) {
+    todayBest = score;
+    localStorage.setItem('pipeshift_today_' + todayKey, todayBest);
+  }
+
+  playPass(combo);
+  boltResult = 'pass';
+  boltPhase = 'result';
+  resultTimer = 300;
+  gauge = 0;
+  stopWarn();
+}
+
+function triggerBurst(cx, cy) {
+  spawnBurstParticles(cx, cy);
+  addRing(cx, cy, '#ff2020');
+  addRing(cx, cy, '#ff6600');
+  flashT = 1; flashColor = 'rgba(255,255,255,0.9)';
+  shakeT = 200; shakeMag = 8;
+  crackT = 1;
+  stopWarn();
+  playBurst();
+  consecutivePerfect = 0; multiplier = 1;
+  bolt = null; bolt2 = null;
+  boltPhase = 'idle';
+  setTimeout(() => {
+    state = 'gameover';
+  }, 400);
+}
+
+// ─── ROTATION ────────────────────────────────────────────────────────────────
+function doRotate() {
+  if (boltPhase === 'result' && boltResult === 'burst') return;
+  const { x: cx, y: cy } = getJointCenter();
+  const jointSize = Math.min(W, H) * 0.22;
+  spawnRotTrail(cx, cy, jointSize);
+  const from = targetRot;
+  targetRot = (targetRot + 1) % 4;
+  rotAnim = { active: true, from: from * Math.PI / 2, to: targetRot * Math.PI / 2, t: 0, dur: 100 };
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') {
+    state = 'playing';
+    resetGame();
+    return;
+  }
+  if (state === 'gameover') {
+    state = 'playing';
+    resetGame();
+    return;
+  }
+  if (state === 'playing') {
+    doRotate();
+  }
+}
+
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); handleInput(); });
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); handleInput(); }
+});
+
+// ─── BOOT ────────────────────────────────────────────────────────────────────
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
